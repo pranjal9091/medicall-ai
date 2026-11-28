@@ -18,6 +18,7 @@ from medicall_voice.errors import (
 from medicall_voice.logging_utils import mask_phone_display
 from medicall_voice.phone.extractor import (
     ExtractedPhoneCandidate,
+    caller_requests_number_change,
     classify_confirmation_utterance,
     contains_phone_repetition,
     extract_phone_candidates,
@@ -550,11 +551,12 @@ class PhoneVerificationCoordinator:
                     await self._reset_and_submit(candidate, turn_token=turn_token)
                     return self.snapshot, True
 
-                # Partial or invalid numbers must not replace or reset an already verified number.
-                # Only explicit caller rejection (e.g. "No, that's wrong") without new partial
-                # digits unconfirms.
+                # Partial numbers in unrelated speech must not overwrite an already verified number;
+                # explicit rejection ("No, wrong digits...") clears verified state immediately.
                 decision = classify_confirmation_utterance(cleaned)
-                if decision == "REJECT" and not extraction.partial_digit_sequences:
+                if decision == "REJECT" and (
+                    not extraction.partial_digit_sequences or caller_requests_number_change(cleaned)
+                ):
                     await self._reset_backend(turn_token=turn_token)
                     return self.snapshot, True
 

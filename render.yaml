@@ -1,0 +1,42 @@
+services:
+  - type: web
+    name: medicall-backend
+    runtime: docker
+    dockerfilePath: ./Dockerfile.backend
+    plan: starter
+    healthCheckPath: /api/v1/system/readiness
+    disk:
+      name: medicall-sqlite-data
+      mountPath: /app/data
+      sizeGB: 1
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: LOG_LEVEL
+        value: INFO
+      - key: AUTO_SEED_DB
+        value: "true"
+      - key: DATABASE_URL
+        value: sqlite+aiosqlite:////app/data/medicall.db
+      - key: CORS_ORIGINS
+        value: https://medicall-ai.vercel.app
+      - key: ELEVENLABS_STT_MODEL
+        value: scribe_v2_realtime
+      - key: ELEVENLABS_TTS_MODEL
+        value: eleven_flash_v2_5
+      - key: ELEVENLABS_VOICE_ID
+        value: EXAVITQu4vr4xnSDxMaL
+      - key: GEMINI_MODEL
+        value: gemini-3.1-flash-lite
+      - key: GEMINI_TEMPERATURE
+        value: "0.2"
+      - key: WEBRTC_STUN_URL
+        value: stun:stun.l.google.com:19302
+      - key: ELEVENLABS_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: INTERNAL_SERVICE_TOKEN
+        generateValue: true
+      - key: ADMIN_API_TOKEN
+        generateValue: true

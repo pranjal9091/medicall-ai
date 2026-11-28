@@ -23,3 +23,24 @@ export function getEventsWsUrl(): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${protocol}//${window.location.host}/ws/v1/events`;
 }
+
+export function isLocalBrowserHost(): boolean {
+  if (typeof window === 'undefined') return true;
+  const host = window.location.hostname;
+  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+}
+
+export function getBackendRoutingHint(): string {
+  if (isLocalBrowserHost()) {
+    return 'Ensure the local FastAPI API and voice worker processes are running cleanly.';
+  }
+  const apiBase = getApiBaseUrl();
+  const voiceBase = getVoiceWorkerBaseUrl();
+  if (!apiBase || !voiceBase) {
+    return (
+      'Set VITE_API_BASE_URL, VITE_WS_BASE_URL, and VITE_VOICE_WORKER_URL in Vercel ' +
+      'environment variables and redeploy to connect this frontend to your hosted backend.'
+    );
+  }
+  return 'Check that the hosted backend services are running and CORS_ORIGINS includes this site origin.';
+}

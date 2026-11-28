@@ -7,6 +7,7 @@ import {
   UserRound,
   Wrench,
   ArrowUpRight,
+  AlertTriangle,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { api } from '../api/client';
@@ -15,28 +16,29 @@ import { StatusBadge } from '../components/StatusBadge';
 import { formatDateTime } from '../lib/utils';
 
 export function OverviewPage() {
-  const { data: metrics, isLoading: metricsLoading } = useQuery({
+  const { data: metrics, isLoading: metricsLoading, error: metricsError } = useQuery({
     queryKey: ['overview-metrics'],
     queryFn: () => api.getOverviewMetrics(),
     refetchInterval: 10000,
   });
 
-  const { data: apptsData, isLoading: apptsLoading } = useQuery({
+  const { data: apptsData, isLoading: apptsLoading, error: apptsError } = useQuery({
     queryKey: ['appointments', { limit: 5 }],
     queryFn: () => api.getAppointments({ limit: 5 }),
   });
 
-  const { data: toolActivity, isLoading: toolLoading } = useQuery({
+  const { data: toolActivity, isLoading: toolLoading, error: toolError } = useQuery({
     queryKey: ['tool-activity', { limit: 6 }],
     queryFn: () => api.getToolActivity(6),
   });
 
-  const { data: doctorsData } = useQuery({
+  const { data: doctorsData, error: doctorsError } = useQuery({
     queryKey: ['doctors'],
     queryFn: () => api.getDoctors(),
   });
 
   const activeDoctorsCount = doctorsData?.items?.filter((d) => d.is_active)?.length ?? 0;
+  const backendError = metricsError || apptsError || doctorsError || toolError;
 
   return (
     <div className="space-y-6">
@@ -47,6 +49,16 @@ export function OverviewPage() {
           Live statistics, real-time appointment volume, and AI tool execution activity.
         </p>
       </div>
+
+      {backendError && (
+        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-3">
+          <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+          <div className="flex-1">
+            <p className="font-semibold">Backend API Unavailable</p>
+            <p className="mt-0.5">{(backendError as Error).message}</p>
+          </div>
+        </div>
+      )}
 
       {/* KPI Cards Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

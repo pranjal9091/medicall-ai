@@ -12,10 +12,9 @@ import {
   Cpu,
   ShieldCheck,
 } from 'lucide-react';
-import { api } from '../api/client';
+import { api, ApiClientError } from '../api/client';
 import { StatusBadge } from '../components/StatusBadge';
 import { useRealtimeEvents } from '../hooks/useRealtimeEvents';
-import { getVoiceWorkerBaseUrl } from '../lib/env';
 import { cn } from '../lib/utils';
 
 interface TranscriptItem {
@@ -75,13 +74,18 @@ export function LiveVoicePage() {
   const lastCommittedBotRef = useRef<string>('');
   const errorFatalRef = useRef<boolean>(false);
 
-  const { data: workerHealth } = useQuery({
+  const {
+    data: workerHealth,
+    isLoading: workerHealthLoading,
+    error: workerHealthError,
+  } = useQuery({
     queryKey: ['worker-health'],
     queryFn: () => api.getWorkerHealth(),
     retry: 1,
   });
 
-  const isLiveConfigured = workerHealth?.live_pipeline_configured ?? false;
+  const isWorkerReachable = Boolean(workerHealth) && !workerHealthError;
+  const isLiveConfigured = isWorkerReachable && Boolean(workerHealth?.live_pipeline_configured);
   const sttModelLabel = formatElevenLabsModelLabel(workerHealth?.stt_model, 'ElevenLabs Scribe v2 Realtime');
   const llmModelLabel = formatGeminiModelLabel(workerHealth?.llm_model);
   const ttsModelLabel = formatElevenLabsModelLabel(workerHealth?.tts_model, 'ElevenLabs Flash v2.5');
@@ -460,31 +464,40 @@ export function LiveVoicePage() {
       // Add mic tracks
       stream.getAudioTracks().forEach((track) => pc.addTrack(track, stream));
 
-      // Trickle ICE
+      // Trickle ICE with candidate buffering until /webrtc/offer returns pc_id
       let assignedPcId = '';
+      const pendingCandidates: Array<{
+        candidate: string;
+        sdpMid: string;
+        sdpMLineIndex: number;
+      }> = [];
+
+      const flushIceCandidates = async (targetPcId: string) => {
+        if (pendingCandidates.length === 0) return;
+        const batch = pendingCandidates.splice(0, pendingCandidates.length);
+        try {
+          await api.patchWebRtcIce({ pc_id: targetPcId, candidates: batch });
+        } catch {
+          // ignore transient patch failure
+        }
+      };
+
       pc.onicecandidate = async (event) => {
-        if (event.candidate) {
-          setCandidateCount((prev) => prev + 1);
-          if (assignedPcId) {
-            try {
-              await fetch('/webrtc/offer', {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  pc_id: assignedPcId,
-                  candidates: [
-                    {
-                      candidate: event.candidate.candidate,
-                      sdpMid: event.candidate.sdpMid || '0',
-                      sdpMLineIndex: event.candidate.sdpMLineIndex || 0,
-                    },
-                  ],
-                }),
-              });
-            } catch {
-              // ignore transient patch failure
-            }
+        if (!event.candidate) return;
+        setCandidateCount((prev) => prev + 1);
+        const formatted = {
+          candidate: event.candidate.candidate,
+          sdpMid: event.candidate.sdpMid || '0',
+          sdpMLineIndex: event.candidate.sdpMLineIndex || 0,
+        };
+        if (assignedPcId) {
+          try {
+            await api.patchWebRtcIce({ pc_id: assignedPcId, candidates: [formatted] });
+          } catch {
+            // ignore transient patch failure
           }
+        } else {
+          pendingCandidates.push(formatted);
         }
       };
 
@@ -504,33 +517,28 @@ export function LiveVoicePage() {
         setTimeout(resolve, 800);
       });
 
-      // Exchange SDP offer/answer with voice worker
-      const voiceBase = getVoiceWorkerBaseUrl();
-      const resp = await fetch(`${voiceBase}/webrtc/offer`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sdp: pc.localDescription?.sdp,
-          type: pc.localDescription?.type,
-        }),
-      });
-
-      if (!resp.ok) {
-        const errJson = await resp.json().catch(() => ({}));
+      // Exchange SDP offer/answer with voice worker through typed API client
+      const sdpPayload = pc.localDescription?.sdp || '';
+      const sdpType = pc.localDescription?.type || 'offer';
+      let answer: { sdp: string; type: RTCSdpType; pc_id: string };
+      try {
+        answer = await api.postWebRtcOffer({ sdp: sdpPayload, type: sdpType });
+      } catch (offerErr) {
         if (
-          resp.status === 503 &&
-          (errJson?.error?.code === 'CONFIGURATION_ERROR' || errJson?.error?.code === 'CONFIG_MISSING')
+          offerErr instanceof ApiClientError &&
+          offerErr.status === 503 &&
+          (offerErr.code === 'CONFIGURATION_ERROR' || offerErr.code === 'CONFIG_MISSING')
         ) {
           throw new Error(
-            `Live provider keys are missing in worker: ${errJson?.error?.missing_config?.join(', ')}. Set ELEVENLABS_API_KEY and GEMINI_API_KEY in .env to activate live streaming.`
+            `Live provider keys are missing in worker: ${offerErr.missingConfig?.join(', ') || 'ELEVENLABS_API_KEY, GEMINI_API_KEY'}. Configure worker environment variables to activate live streaming.`
           );
         }
-        throw new Error(errJson?.error?.message || `Voice worker rejected offer (${resp.status})`);
+        throw offerErr;
       }
 
-      const answer = await resp.json();
       assignedPcId = answer.pc_id;
       setPcId(assignedPcId);
+      await flushIceCandidates(assignedPcId);
 
       await pc.setRemoteDescription(
         new RTCSessionDescription({
@@ -574,7 +582,17 @@ export function LiveVoicePage() {
         </div>
 
         <div>
-          {!isLiveConfigured ? (
+          {workerHealthLoading ? (
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 text-xs font-medium">
+              <Radio className="w-4 h-4 text-slate-400 shrink-0 animate-pulse" />
+              <span>Checking Voice Worker...</span>
+            </div>
+          ) : workerHealthError || !workerHealth ? (
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>Voice Worker Unavailable</span>
+            </div>
+          ) : !isLiveConfigured ? (
             <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium">
               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
               <span>Provider Sandbox: Missing Live API Keys</span>
@@ -587,6 +605,17 @@ export function LiveVoicePage() {
           )}
         </div>
       </div>
+
+      {/* Worker Unreachable Diagnostic Banner */}
+      {workerHealthError && !errorMessage && (
+        <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-3">
+          <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+          <div className="flex-1">
+            <p className="font-semibold">Voice Worker Connection Issue</p>
+            <p className="mt-0.5">{(workerHealthError as Error).message}</p>
+          </div>
+        </div>
+      )}
 
       {/* Error Banner */}
       {errorMessage && (

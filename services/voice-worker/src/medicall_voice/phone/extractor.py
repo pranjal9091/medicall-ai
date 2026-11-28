@@ -80,16 +80,56 @@ _NON_PHONE_CONTEXT_PREFIXES = frozenset(
 )
 
 _AFFIRMATIVE_PATTERNS = re.compile(
-    r"\b(?:yes|yeah|yep|yup|correct|right|confirmed?|affirmative|exactly|"
-    r"that\s+is\s+right|that's\s+right|haan|han|ji|ji\s+haan|bilkul|sahi\s+hai)\b",
+    r"\b(?:yes|yeah|yep|yup|correct|right|confirmed?|confirm|affirmative|exactly|"
+    r"that\s+is\s+right|that's\s+right|haan|han|ji|ji\s+haan|bilkul|sahi\s+hai|sahi)\b",
     re.IGNORECASE,
 )
+_EXPLICIT_NUMBER_CONFIRM_PATTERNS = re.compile(
+    r"\b(?:correct|confirmed?|confirm|exactly|exact|sahi|bilkul|"
+    r"that\s+is\s+right|that's\s+right|sounds\s+right|you\s+got\s+it|"
+    r"my\s+number|this\s+number|that\s+number|my\s+phone|that\s+is\s+it)\b",
+    re.IGNORECASE,
+)
+_UNRELATED_TOPIC_WORDS = frozenset(
+    {
+        "tomorrow",
+        "today",
+        "morning",
+        "afternoon",
+        "evening",
+        "slot",
+        "slots",
+        "doctor",
+        "dr",
+        "sharma",
+        "appointment",
+        "appointments",
+        "availability",
+        "available",
+        "schedule",
+        "cardiology",
+        "dermatology",
+        "pediatrics",
+        "neurology",
+        "orthopedics",
+        "check",
+        "fever",
+        "pain",
+        "headache",
+    }
+)
 _NEGATIVE_PATTERNS = re.compile(
-    r"\b(?:no|nope|nah|wrong|incorrect|not\s+right|change|instead|wait|nahi|galat)\b",
+    r"\b(?:no|nope|nah|wrong|incorrect|not\s+right|not\s+correct|change|instead|wait|"
+    r"nahi|galat|don't|dont|cannot|can't|cant|won't|wont)\b",
+    re.IGNORECASE,
+)
+_AMBIGUOUS_PATTERNS = re.compile(
+    r"\b(?:maybe|perhaps|think|guess|probably|hold\s+on|one\s+second|not\s+sure)\b",
     re.IGNORECASE,
 )
 _CORRECTION_HINT_PATTERNS = re.compile(
-    r"\b(?:wrong|change|actually|not\s+that|instead|correct\s+it|new\s+number|different\s+number)\b",
+    r"\b(?:wrong|change|actually|not\s+that|instead|correct\s+it|new\s+number|"
+    r"different\s+number|last\s+digits?|first\s+digits?)\b",
     re.IGNORECASE,
 )
 
@@ -150,6 +190,17 @@ def extract_phone_candidates(utterance: str) -> PhoneExtractionOutcome:
                 seen_e164.add(candidate.e164)
                 candidates.append(candidate)
             continue
+        # Repeated spoken numbers without pause markers (e.g. "98765 43210, 98765 43210")
+        # must partition completely into valid Indian candidates with zero trailing noise.
+        if len(run_digits) > 12:
+            partitioned = _partition_concatenated_digits(run_digits)
+            if partitioned is not None:
+                for chunk_digits in partitioned:
+                    part_cand = _digits_to_indian_candidate(chunk_digits, raw_fragment=chunk_digits)
+                    if part_cand is not None and part_cand.e164 not in seen_e164:
+                        seen_e164.add(part_cand.e164)
+                        candidates.append(part_cand)
+                continue
         # Handle run containing partial numbers without guessing across conversational prose
         if 4 <= len(run_digits) < 10 and prev_word not in _NON_PHONE_CONTEXT_PREFIXES:
             partial_sequences.append(run_digits)
@@ -193,13 +244,26 @@ def classify_confirmation_utterance(utterance: str) -> str:
     if not cleaned:
         return "AMBIGUOUS"
 
-    has_affirmative = bool(_AFFIRMATIVE_PATTERNS.search(cleaned))
-    has_negative = bool(_NEGATIVE_PATTERNS.search(cleaned))
+    if _AMBIGUOUS_PATTERNS.search(cleaned):
+        return "AMBIGUOUS"
 
-    if has_affirmative and not has_negative:
-        return "CONFIRM"
-    if has_negative and not has_affirmative:
+    has_negative = bool(_NEGATIVE_PATTERNS.search(cleaned))
+    has_affirmative = bool(_AFFIRMATIVE_PATTERNS.search(cleaned))
+
+    if has_negative and has_affirmative:
+        return "AMBIGUOUS"
+    if has_negative:
         return "REJECT"
+    if not has_affirmative:
+        return "AMBIGUOUS"
+
+    # Reject unrelated affirmative replies ("Yes, tomorrow morning works") unless the caller
+    # explicitly confirms the repeated number or gives a brief direct yes/haan without topic words.
+    if _EXPLICIT_NUMBER_CONFIRM_PATTERNS.search(cleaned):
+        return "CONFIRM"
+    tokens = [t for t in re.sub(r"[^\w\s]", " ", cleaned.lower()).split() if t]
+    if len(tokens) <= 3 and not any(t in _UNRELATED_TOPIC_WORDS for t in tokens):
+        return "CONFIRM"
     return "AMBIGUOUS"
 
 
@@ -386,6 +450,46 @@ def _is_digit_run_starter(tokens: list[tuple[str, str]], idx: int) -> bool:
 def _extract_all_spoken_digits(text: str) -> str:
     tokens = _tokenize_digit_stream(text)
     return "".join(d for d, _ in _collapse_digit_runs(tokens))
+
+
+def _partition_concatenated_digits(digits: str) -> list[str] | None:
+    """Partition >12 digits cleanly into complete Indian mobile numbers without loss."""
+    memo: dict[int, list[str] | None] = {}
+    n = len(digits)
+
+    def _solve(pos: int) -> list[str] | None:
+        if pos == n:
+            return []
+        if pos in memo:
+            return memo[pos]
+
+        # Candidate chunk lengths: +91/91 (12), 0-prefixed (11), 10-digit subscriber.
+        if pos + 12 <= n and digits[pos : pos + 2] == "91" and digits[pos + 2] in "6789":
+            rest = _solve(pos + 12)
+            if rest is not None:
+                res = [digits[pos : pos + 12], *rest]
+                memo[pos] = res
+                return res
+        if pos + 11 <= n and digits[pos] == "0" and digits[pos + 1] in "6789":
+            rest = _solve(pos + 11)
+            if rest is not None:
+                res = [digits[pos : pos + 11], *rest]
+                memo[pos] = res
+                return res
+        if pos + 10 <= n and digits[pos] in "6789":
+            rest = _solve(pos + 10)
+            if rest is not None:
+                res = [digits[pos : pos + 10], *rest]
+                memo[pos] = res
+                return res
+
+        memo[pos] = None
+        return None
+
+    partition = _solve(0)
+    if partition is None or len(partition) < 2:
+        return None
+    return partition
 
 
 def _digits_to_indian_candidate(

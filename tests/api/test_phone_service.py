@@ -161,6 +161,12 @@ def test_verification_state_machine_full_happy_path_and_guards() -> None:
     assert ambiguous.confirmed is False
     assert sm.state == PhoneVerificationState.AWAITING_CALLER_CONFIRMATION
 
+    # Unrelated affirmative ("Yes, tomorrow morning") must NOT confirm the phone number.
+    unrelated_yes = sm.process_caller_response("Yes, tomorrow morning works for Dr. Sharma")
+    assert unrelated_yes.ambiguous is True
+    assert unrelated_yes.confirmed is False
+    assert sm.state == PhoneVerificationState.AWAITING_CALLER_CONFIRMATION
+
     # Explicit affirmative unlocks VERIFIED, including natural follow-on instructions (>5 words).
     outcome = sm.process_caller_response(
         "Yes, that number is correct. Go ahead and book the first available slot with Dr. Sharma."

@@ -8,6 +8,8 @@ import {
   Activity,
   Radio,
 } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
+import { api } from '../api/client';
 import { cn } from '../lib/utils';
 import { useRealtimeEvents } from '../hooks/useRealtimeEvents';
 
@@ -21,6 +23,22 @@ const navItems = [
 
 export function Layout() {
   const { status: wsStatus } = useRealtimeEvents();
+  const { data: apiHealth, isError: apiHealthError } = useQuery({
+    queryKey: ['api-health'],
+    queryFn: () => api.getApiHealth(),
+    retry: 0,
+    refetchInterval: 15000,
+  });
+
+  const isApiOnline = apiHealth?.status === 'ok' && !apiHealthError;
+  const statusLabel =
+    wsStatus === 'connected' && isApiOnline
+      ? 'Realtime Live'
+      : isApiOnline
+        ? 'API Online'
+        : wsStatus === 'connecting'
+          ? 'Connecting...'
+          : 'Backend Offline';
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
@@ -49,12 +67,14 @@ export function Layout() {
                 <Radio
                   className={cn(
                     'w-3.5 h-3.5',
-                    wsStatus === 'connected' ? 'text-emerald-500 animate-pulse' : 'text-slate-400'
+                    wsStatus === 'connected' && isApiOnline
+                      ? 'text-emerald-500 animate-pulse'
+                      : isApiOnline
+                        ? 'text-teal-500'
+                        : 'text-rose-500'
                   )}
                 />
-                <span className="text-slate-600 font-medium">
-                  {wsStatus === 'connected' ? 'Realtime Live' : wsStatus === 'connecting' ? 'Connecting...' : 'Offline'}
-                </span>
+                <span className="text-slate-600 font-medium">{statusLabel}</span>
               </div>
             </div>
           </div>

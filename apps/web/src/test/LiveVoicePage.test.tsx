@@ -2,13 +2,19 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
 import { LiveVoicePage } from '../pages/LiveVoicePage';
 import { renderWithProviders } from './test-utils';
-import { api } from '../api/client';
+import { api, ApiClientError } from '../api/client';
 
-vi.mock('../api/client', () => ({
-  api: {
-    getWorkerHealth: vi.fn(),
-  },
-}));
+vi.mock('../api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/client')>();
+  return {
+    ...actual,
+    api: {
+      getWorkerHealth: vi.fn(),
+      postWebRtcOffer: vi.fn(),
+      patchWebRtcIce: vi.fn(),
+    },
+  };
+});
 
 describe('LiveVoicePage Component', () => {
   beforeEach(() => {
@@ -72,5 +78,25 @@ describe('LiveVoicePage Component', () => {
     await waitFor(() => {
       expect(screen.getByText(/Gemini 3\.1 Flash Lite/i)).toBeInTheDocument();
     });
+  });
+
+  it('shows Voice Worker Unavailable instead of Missing Live API Keys when /health fails or returns HTML', async () => {
+    vi.mocked(api.getWorkerHealth).mockRejectedValue(
+      new ApiClientError(
+        'Voice worker health returned HTML (HTTP 200) instead of JSON. Set VITE_VOICE_WORKER_URL.',
+        { status: 200, code: 'HTML_INSTEAD_OF_JSON', isHtmlResponse: true }
+      )
+    );
+
+    renderWithProviders(<LiveVoicePage />);
+
+    await waitFor(
+      () => {
+        expect(screen.getByText(/Voice Worker Unavailable/i)).toBeInTheDocument();
+      },
+      { timeout: 3000 }
+    );
+    expect(screen.queryByText(/Provider Sandbox: Missing Live API Keys/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Voice Worker Connection Issue/i)).toBeInTheDocument();
   });
 });

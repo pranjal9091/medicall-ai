@@ -7,6 +7,7 @@ import {
   Calendar,
   Stethoscope,
   Search,
+  AlertTriangle,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { Modal } from '../components/Modal';
@@ -19,7 +20,7 @@ export function DoctorsPage() {
   const [specialtyFilter, setSpecialtyFilter] = useState('');
   const [selectedDoctorId, setSelectedDoctorId] = useState<string | null>(null);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error } = useQuery({
     queryKey: ['doctors'],
     queryFn: () => api.getDoctors(),
   });
@@ -85,7 +86,15 @@ export function DoctorsPage() {
       </div>
 
       {/* Doctor Cards Grid */}
-      {isLoading ? (
+      {error ? (
+        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-3">
+          <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+          <div className="flex-1">
+            <p className="font-semibold">Failed to load physicians directory</p>
+            <p className="mt-0.5">{(error as Error).message}</p>
+          </div>
+        </div>
+      ) : isLoading ? (
         <div className="p-12 text-center text-xs text-slate-400 bg-white rounded-xl border border-slate-200">
           Loading physician directory...
         </div>

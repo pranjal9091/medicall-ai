@@ -121,9 +121,44 @@ _NEGATIVE_MARKERS: frozenset[str] = frozenset(
         "incorrect",
         "not",
         "change",
+        "instead",
         "actually",
         "nahi",
         "galat",
+    }
+)
+_EXPLICIT_NUMBER_CONFIRM_RE = re.compile(
+    r"\b(?:correct|confirmed?|confirm|exactly|exact|sahi|bilkul|"
+    r"that\s+is\s+right|that's\s+right|sounds\s+right|"
+    r"my\s+number|this\s+number|that\s+number|my\s+phone|that\s+is\s+it)\b",
+    re.IGNORECASE,
+)
+_UNRELATED_TOPIC_TOKENS: frozenset[str] = frozenset(
+    {
+        "tomorrow",
+        "today",
+        "morning",
+        "afternoon",
+        "evening",
+        "slot",
+        "slots",
+        "doctor",
+        "dr",
+        "sharma",
+        "appointment",
+        "appointments",
+        "availability",
+        "available",
+        "schedule",
+        "cardiology",
+        "dermatology",
+        "pediatrics",
+        "neurology",
+        "orthopedics",
+        "check",
+        "fever",
+        "pain",
+        "headache",
     }
 )
 
@@ -499,8 +534,16 @@ class PhoneVerificationStateMachine:
             "haan",
             "ji",
         }
-        has_affirmative = phrase in _AFFIRMATIVE_PHRASES or (
-            any(t in affirmative_words for t in tokens) and not has_negative and not has_ambiguous
+        has_explicit_phrase = phrase in _AFFIRMATIVE_PHRASES or bool(
+            _EXPLICIT_NUMBER_CONFIRM_RE.search(caller_utterance)
+        )
+        has_short_direct_yes = (
+            any(t in affirmative_words for t in tokens)
+            and len(tokens) <= 3
+            and not any(t in _UNRELATED_TOPIC_TOKENS for t in tokens)
+        )
+        has_affirmative = (
+            (has_explicit_phrase or has_short_direct_yes) and not has_negative and not has_ambiguous
         )
 
         if has_negative and not has_ambiguous:

@@ -272,6 +272,117 @@ async def test_f03_older_async_response_cannot_overwrite_newer_state(
     assert phone.snapshot.candidate_phone_e164 == "+919811122233"
 
 
+@pytest.mark.asyncio
+async def test_f03_complete_phone_regression_matrix(
+    real_api_backend: dict[str, Any],
+) -> None:
+    """Verify multi-chunk, repeated +91, digit correction, unrelated affirmative, and gates."""
+    client, _phone_ok, _exec_ok, doctor_id, slot_id, _ = await _setup_verified_call(
+        real_api_backend, initial_phone="9876543210"
+    )
+    call = await client.create_call()
+    phone = PhoneVerificationCoordinator(call_id=call.id, backend_client=client)
+    executor = AppointmentToolExecutor(
+        call_id=call.id,
+        backend_client=client,
+        phone_coordinator=phone,
+    )
+
+    # 1. Partial/incomplete digits must stay in NOT_PROVIDED and block booking/cancellation.
+    partial_snap = await phone.handle_caller_utterance("It starts with 98765")
+    assert partial_snap.verification_status == "NOT_PROVIDED"
+    assert partial_snap.phone_confirmed is False
+    pre_book = await executor.execute_book_appointment(
+        arguments={
+            "doctor_id": doctor_id,
+            "slot_id": slot_id,
+            "caller_phone": "+919876543210",
+            "patient_name": "Pre Confirm Patient",
+        },
+        tool_call_id="reg-pre-book",
+    )
+    assert pre_book["ok"] is False
+    assert pre_book["error_code"] == "PHONE_CONFIRMATION_REQUIRED"
+
+    pre_cancel = await executor.execute_cancel_appointment(
+        arguments={"caller_phone": "+919876543210"},
+        tool_call_id="reg-pre-cancel",
+    )
+    assert pre_cancel["ok"] is False
+    assert pre_cancel["error_code"] == "PHONE_CONFIRMATION_REQUIRED"
+
+    # 2. Spoken across chunks / repeated +91 -> single canonical E.164 -> AWAITING_REPETITION.
+    snap_repeat = await phone.handle_caller_utterance("+91 98765, 43210. +91 98765 43210.")
+    assert snap_repeat.verification_status == "AWAITING_REPETITION"
+    assert snap_repeat.candidate_phone_e164 == "+919876543210"
+
+    # 3. Booking STILL rejected in AWAITING_REPETITION before read-back & confirmation.
+    mid_book = await executor.execute_book_appointment(
+        arguments={
+            "doctor_id": doctor_id,
+            "slot_id": slot_id,
+            "caller_phone": "+919876543210",
+        },
+        tool_call_id="reg-mid-book",
+    )
+    assert mid_book["ok"] is False
+    assert mid_book["error_code"] == "PHONE_CONFIRMATION_REQUIRED"
+
+    # 4. Complete read-back moves to AWAITING_CALLER_CONFIRMATION.
+    snap_wait = await phone.handle_agent_utterance(
+        "Just to confirm, your number is 9 8 7 6 5, 4 3 2 1 0, is that correct?"
+    )
+    assert snap_wait.verification_status == "AWAITING_CALLER_CONFIRMATION"
+
+    # 5. Unrelated affirmative MUST NOT confirm the number.
+    snap_unrelated = await phone.handle_caller_utterance("Yes, tomorrow morning works for me")
+    assert snap_unrelated.verification_status == "AWAITING_CALLER_CONFIRMATION"
+    assert snap_unrelated.phone_confirmed is False
+
+    # 6. Negative / single-digit correction -> REJECTED; corrected full number restarts cycle.
+    snap_neg = await phone.handle_caller_utterance("No, change the last digit to 1")
+    assert snap_neg.verification_status == "REJECTED"
+    assert snap_neg.phone_confirmed is False
+
+    snap_corr = await phone.handle_caller_utterance("It is 9 8 7 6 5, 4 3 2 1 1")
+    assert snap_corr.verification_status == "AWAITING_REPETITION"
+    assert snap_corr.candidate_phone_e164 == "+919876543211"
+
+    await phone.handle_agent_utterance("Got it, repeating 9 8 7 6 5, 4 3 2 1 1, is that correct?")
+    assert phone.snapshot.verification_status == "AWAITING_CALLER_CONFIRMATION"
+
+    # 7. Explicit multi-word affirmative unlocks VERIFIED and permits booking & cancellation.
+    snap_conf = await phone.handle_caller_utterance(
+        "Yes, that number is correct. Go ahead and book the appointment."
+    )
+    assert snap_conf.verification_status == "VERIFIED"
+    assert snap_conf.phone_confirmed is True
+    assert snap_conf.verified_phone_e164 == "+919876543211"
+
+    booked = await executor.execute_book_appointment(
+        arguments={
+            "doctor_id": doctor_id,
+            "slot_id": slot_id,
+            "caller_phone": "+919876543211",
+            "patient_name": "Regression Verified Patient",
+        },
+        tool_call_id="reg-book-ok",
+    )
+    assert booked["ok"] is True
+    assert booked["status"] == "BOOKED"
+
+    cancelled = await executor.execute_cancel_appointment(
+        arguments={
+            "appointment_id": booked["appointment"]["id"],
+            "caller_phone": "+919876543211",
+            "cancellation_reason": "Regression test cleanup",
+        },
+        tool_call_id="reg-cancel-ok",
+    )
+    assert cancelled["ok"] is True
+    assert cancelled["status"] == "CANCELLED"
+
+
 # ---------------------------------------------------------------------------
 # F-04: Multi-Vector PII Redaction & Loguru Sink Tests
 # ---------------------------------------------------------------------------

@@ -37,6 +37,13 @@ from medicall_voice.phone.extractor import (
         ("oh nine eight seven six five four three two one zero", "+919876543210"),
         ("+918123457094. +918123457094.", "+918123457094"),
         ("9876543210. 9876543210.", "+919876543210"),
+        ("9 8 7 6 5, 4 3 2 1 0. 9 8 7 6 5, 4 3 2 1 0.", "+919876543210"),
+        (
+            "nine eight seven six five four three two one zero, "
+            "nine eight seven six five four three two one zero",
+            "+919876543210",
+        ),
+        ("+91 98765 43210, +91 98765 43210", "+919876543210"),
     ],
 )
 def test_extract_indian_mobile_variations(raw_text: str, expected_e164: str) -> None:
@@ -101,9 +108,24 @@ def test_agent_repetition_and_confirmation_classifiers() -> None:
 
     assert classify_confirmation_utterance("Yes, that is correct") == "CONFIRM"
     assert classify_confirmation_utterance("Haan ji bilkul sahi hai") == "CONFIRM"
+    assert (
+        classify_confirmation_utterance(
+            "Yes, that number is correct. Go ahead and book the first slot with Dr. Sharma."
+        )
+        == "CONFIRM"
+    )
+    assert classify_confirmation_utterance("Yes, tomorrow morning works") == "AMBIGUOUS"
+    assert classify_confirmation_utterance("Yes, check Dr. Sharma's availability") == "AMBIGUOUS"
     assert classify_confirmation_utterance("No, that's wrong") == "REJECT"
+    assert classify_confirmation_utterance("No, change the last digit to 5") == "REJECT"
     assert classify_confirmation_utterance("Wait, yes or maybe no") == "AMBIGUOUS"
     assert caller_requests_number_change("Actually change it to 9811122233") is True
+    assert caller_requests_number_change("Change the last digit to 5") is True
+
+    # Invalid extra digits or distinct multiple numbers must never silently discard digits.
+    assert extract_phone_candidates("98765432101").candidates == ()
+    assert extract_phone_candidates("9876543210123").candidates == ()
+    assert extract_phone_candidates("98765432109811122233").ambiguous is True
 
 
 def test_pii_phone_and_secret_sanitization() -> None:

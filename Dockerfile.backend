@@ -1,0 +1,39 @@
+FROM python:3.13-slim
+
+COPY --from=ghcr.io/astral-sh/uv:0.6.14 /uv /uvx /bin/
+
+WORKDIR /app
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_LINK_MODE=copy \
+    PORT=8080
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gettext-base \
+    libgomp1 \
+    libopus0 \
+    nginx \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY pyproject.toml uv.lock ./
+COPY services/api/pyproject.toml services/api/pyproject.toml
+COPY services/voice-worker/pyproject.toml services/voice-worker/pyproject.toml
+
+RUN uv sync --frozen --no-dev --no-install-workspace
+
+COPY services/api ./services/api
+COPY services/voice-worker ./services/voice-worker
+COPY deploy/nginx-backend.conf /etc/nginx/templates/default.conf.template
+COPY deploy/start-backend.sh /usr/local/bin/start-backend.sh
+
+RUN chmod +x /usr/local/bin/start-backend.sh \
+    && uv sync --frozen --no-dev \
+    && mkdir -p /app/data /etc/nginx/templates
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=20s --timeout=5s --start-period=25s --retries=3 \
+    CMD uv run --no-sync python -c "import os, urllib.request; port = os.environ.get('PORT', '8080'); urllib.request.urlopen(f'http://127.0.0.1:{port}/api/v1/system/readiness', timeout=3)"
+
+CMD ["/usr/local/bin/start-backend.sh"]

@@ -1,0 +1,6 @@
+Dockerfile
+.dockerignore
+nginx.conf
+node_modules
+dist
+.vercel

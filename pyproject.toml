@@ -1,0 +1,62 @@
+[project]
+name = "medicall-ai-workspace"
+version = "0.1.0"
+description = "MediCall AI Voice AI Doctor Appointment Assistant monorepo"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "medicall-api",
+    "medicall-voice",
+]
+
+[tool.uv.sources]
+medicall-api = { workspace = true }
+medicall-voice = { workspace = true }
+
+[tool.uv.workspace]
+members = ["services/api", "services/voice-worker"]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.1,<1.0.0",
+    "mypy>=1.14.0",
+    "pytest>=9.0.0,<10.0.0",
+    "pytest-asyncio>=1.0.0,<2.0.0",
+    "ruff>=0.12.0",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests/api", "tests/voice"]
+pythonpath = [".", "services/api/src", "services/voice-worker/src"]
+addopts = "-ra --strict-markers"
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["services/api/src", "services/voice-worker/src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "I",
+    "B",
+    "UP",
+    "ASYNC",
+    "SIM",
+    "RUF",
+]
+ignore = ["B008"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+warn_return_any = true
+warn_unused_configs = true
+plugins = ["pydantic.mypy"]
+mypy_path = "services/api/src:services/voice-worker/src"

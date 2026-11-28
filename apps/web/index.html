@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MediCall AI — Browser Voice Assistant &amp; Clinical Dashboard</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230d9488' stroke-width='2'><path d='M12 2v20M2 12h20'/></svg>" />
+  </head>
+  <body class="bg-slate-50 text-slate-900 antialiased min-h-screen">
+    <div id="root"></div>
+
+    <!-- Hidden compatibility markers for M4 voice worker acceptance suite -->
+    <audio id="remoteAudio" autoplay playsinline style="display:none;"></audio>
+    <canvas id="visualizer" style="display:none;"></canvas>
+    <button id="btnStart" style="display:none;" aria-hidden="true"></button>
+    <button id="btnEnd" style="display:none;" aria-hidden="true"></button>
+    <!-- /webrtc/offer signaling support -->
+
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

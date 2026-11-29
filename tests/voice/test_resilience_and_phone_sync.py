@@ -65,6 +65,32 @@ def test_resilient_google_llm_retries_503_and_falls_back_cleanly(monkeypatch: An
     assert svc._settings.model == "gemini-3.1-flash-lite"  # type: ignore[attr-defined]
 
 
+def test_resilient_google_llm_generation_params_across_models() -> None:
+    svc_g3 = ResilientGoogleLLMService(
+        api_key="test-gemini-key",
+        settings=GoogleLLMSettings(
+            model="gemini-3.1-flash-lite",
+            system_instruction="test",
+            temperature=0.2,
+        ),
+        fallback_models=("gemini-3.5-flash-lite",),
+    )
+    params = svc_g3._build_generation_params(system_instruction="test")
+    assert params["temperature"] == 0.2
+
+    svc_g25 = ResilientGoogleLLMService(
+        api_key="test-gemini-key",
+        settings=GoogleLLMSettings(
+            model="gemini-2.5-flash",
+            system_instruction="test",
+            thinking=GoogleLLMService.ThinkingConfig(thinking_budget=0),
+        ),
+        fallback_models=("gemini-3.5-flash-lite",),
+    )
+    params25 = svc_g25._build_generation_params(system_instruction="test")
+    assert params25["thinking_config"] == {"thinking_budget": 0}
+
+
 def test_retryable_classifier_and_friendly_error_message() -> None:
     err_503 = _TransientCapacityError(503, "UNAVAILABLE")
     assert _is_retryable_llm_exception(err_503) is True

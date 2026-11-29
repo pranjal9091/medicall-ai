@@ -48,7 +48,6 @@ from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
 from pipecat.turns.user_start import VADUserTurnStartStrategy
 from pipecat.turns.user_stop import TurnAnalyzerUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
-from pipecat.utils.types import NOT_GIVEN
 from websockets.exceptions import ConnectionClosed
 from websockets.protocol import State
 
@@ -193,7 +192,7 @@ class ResilientGoogleLLMService(GoogleLLMService):
         """Retry transient capacity/timeout failures before first output chunk or use fallback."""
         llm_settings = cast(Any, self._settings)
         original_model = str(getattr(llm_settings, "model", "") or "")
-        original_thinking = getattr(llm_settings, "thinking", NOT_GIVEN)
+        original_thinking = getattr(llm_settings, "thinking", None)
         schedule = self._build_attempt_schedule(original_model)
         total = len(schedule)
 
@@ -201,9 +200,12 @@ class ResilientGoogleLLMService(GoogleLLMService):
             for idx, (model_name, backoff_secs) in enumerate(schedule):
                 if backoff_secs > 0:
                     await asyncio.sleep(backoff_secs)
-                llm_settings.model = model_name
-                if "gemini-2.5" not in model_name.lower() and original_thinking is not NOT_GIVEN:
-                    llm_settings.thinking = NOT_GIVEN
+                if llm_settings.model != model_name:
+                    llm_settings.model = model_name
+                if "gemini-2.5" not in model_name.lower() and isinstance(
+                    original_thinking, GoogleThinkingConfig
+                ):
+                    llm_settings.thinking = None
                 else:
                     llm_settings.thinking = original_thinking
 

@@ -89,6 +89,7 @@ def create_voice_app(
             "Authorization",
             "X-Internal-Token",
             "X-Request-ID",
+            "ngrok-skip-browser-warning",
         ],
     )
     app.include_router(voice_router)

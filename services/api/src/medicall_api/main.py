@@ -74,6 +74,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "X-Internal-Token",
             "X-Admin-Token",
             "X-Request-ID",
+            "ngrok-skip-browser-warning",
         ],
     )
 

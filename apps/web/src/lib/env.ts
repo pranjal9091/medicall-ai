@@ -30,6 +30,17 @@ export function isLocalBrowserHost(): boolean {
   return host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
 }
 
+export function isNgrokUrl(url: string): boolean {
+  try {
+    const base = typeof window !== 'undefined' ? window.location.origin : 'http://localhost';
+    const parsed = new URL(url, base);
+    const host = parsed.hostname.toLowerCase();
+    return host.endsWith('.ngrok-free.dev') || host.endsWith('.ngrok-free.app') || host.includes('.ngrok.');
+  } catch {
+    return false;
+  }
+}
+
 export function getBackendRoutingHint(): string {
   if (isLocalBrowserHost()) {
     return 'Ensure the local FastAPI API and voice worker processes are running cleanly.';

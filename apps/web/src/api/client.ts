@@ -9,7 +9,7 @@ import type {
   ToolExecutionListResponse,
   WorkerHealthResponse,
 } from '../types/api';
-import { getApiBaseUrl, getBackendRoutingHint, getVoiceWorkerBaseUrl } from '../lib/env';
+import { getApiBaseUrl, getBackendRoutingHint, getVoiceWorkerBaseUrl, isNgrokUrl } from '../lib/env';
 
 const API_BASE = getApiBaseUrl();
 const VOICE_BASE = getVoiceWorkerBaseUrl();
@@ -66,7 +66,8 @@ export async function parseJsonResponse<T>(resp: Response, endpointLabel: string
   const looksLikeHtml =
     contentType.includes('text/html') ||
     trimmed.startsWith('<!doctype') ||
-    trimmed.startsWith('<html');
+    trimmed.startsWith('<html') ||
+    trimmed.startsWith('you are about to visit');
 
   if (looksLikeHtml) {
     throw new ApiClientError(
@@ -127,12 +128,16 @@ export async function parseJsonResponse<T>(resp: Response, endpointLabel: string
 
 async function fetchJson<T>(url: string, endpointLabel: string, options?: RequestInit): Promise<T> {
   const adminToken = getAdminSessionToken();
+  const tunnelHeaders: Record<string, string> = isNgrokUrl(url)
+    ? { 'ngrok-skip-browser-warning': '1' }
+    : {};
   let resp: Response;
   try {
     resp = await fetch(url, {
       ...options,
       headers: {
         'Content-Type': 'application/json',
+        ...tunnelHeaders,
         ...(adminToken ? { 'X-Admin-Token': adminToken } : {}),
         ...options?.headers,
       },

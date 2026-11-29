@@ -253,3 +253,50 @@ def test_comma_separated_cors_origins_env_parsing(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("CORS_ORIGINS", '["https://clinic.example.com"]')
     loaded_json = Settings()
     assert loaded_json.cors_origins == ["https://clinic.example.com"]
+
+
+def test_vercel_cors_preflight_allows_tunnel_header(tmp_path: Path) -> None:
+    settings = _prepare_settings(
+        tmp_path / "cors_preflight.db",
+        app_env="production",
+        cors_origins=["https://medicall-ai.vercel.app"],
+    )
+    with TestClient(create_app(settings)) as api_client:
+        preflight = api_client.options(
+            "/api/v1/health",
+            headers={
+                "Origin": "https://medicall-ai.vercel.app",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "content-type,ngrok-skip-browser-warning",
+            },
+        )
+        assert preflight.status_code == 200
+        assert (
+            preflight.headers.get("access-control-allow-origin") == "https://medicall-ai.vercel.app"
+        )
+        allowed_hdrs = (preflight.headers.get("access-control-allow-headers") or "").lower()
+        assert "ngrok-skip-browser-warning" in allowed_hdrs
+
+    voice_settings = VoiceWorkerSettings(
+        app_env="production",
+        internal_service_token="strong-prod-token-12345",
+        cors_origins_raw="https://medicall-ai.vercel.app",
+    )
+    with TestClient(create_voice_app(settings=voice_settings)) as voice_client:
+        voice_preflight = voice_client.options(
+            "/webrtc/offer",
+            headers={
+                "Origin": "https://medicall-ai.vercel.app",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type,ngrok-skip-browser-warning",
+            },
+        )
+        assert voice_preflight.status_code == 200
+        assert (
+            voice_preflight.headers.get("access-control-allow-origin")
+            == "https://medicall-ai.vercel.app"
+        )
+        allowed_voice_hdrs = (
+            voice_preflight.headers.get("access-control-allow-headers") or ""
+        ).lower()
+        assert "ngrok-skip-browser-warning" in allowed_voice_hdrs

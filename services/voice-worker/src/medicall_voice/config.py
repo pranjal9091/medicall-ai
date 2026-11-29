@@ -55,6 +55,8 @@ class VoiceWorkerSettings(BaseSettings):
     gemini_api_key: str | None = Field(default=None)
     google_api_key: str | None = Field(default=None)
     gemini_model: str = Field(default="gemini-2.5-flash")
+    gemini_fallback_model: str | None = Field(default="gemini-3.5-flash-lite")
+    gemini_max_transient_retries: int = Field(default=2, ge=0, le=5)
     gemini_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     gemini_thinking_budget: int = Field(default=0, ge=0, le=24576)
     llm_stream_idle_timeout_secs: float = Field(default=20.0, gt=1.0, le=120.0)
@@ -90,6 +92,7 @@ class VoiceWorkerSettings(BaseSettings):
         "elevenlabs_voice_id",
         "gemini_api_key",
         "google_api_key",
+        "gemini_fallback_model",
         "webrtc_stun_urls",
         "webrtc_stun_url",
         "webrtc_turn_url",

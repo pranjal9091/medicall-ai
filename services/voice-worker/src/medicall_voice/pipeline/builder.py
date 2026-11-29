@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import json
 import logging
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.silero import SileroVADAnalyzer
@@ -47,6 +48,7 @@ from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
 from pipecat.turns.user_start import VADUserTurnStartStrategy
 from pipecat.turns.user_stop import TurnAnalyzerUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
+from pipecat.utils.types import NOT_GIVEN
 from websockets.exceptions import ConnectionClosed
 from websockets.protocol import State
 
@@ -106,6 +108,145 @@ class ResilientElevenLabsRealtimeSTTService(ElevenLabsRealtimeSTTService):
                 )
 
         yield None
+
+
+_RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+_RETRYABLE_STATUS_NAMES = frozenset(
+    {"UNAVAILABLE", "RESOURCE_EXHAUSTED", "DEADLINE_EXCEEDED", "INTERNAL"}
+)
+_RETRYABLE_ERROR_MARKERS = (
+    "503",
+    "502",
+    "504",
+    "429",
+    "service unavailable",
+    "high demand",
+    "temporarily unavailable",
+    "overloaded",
+    "rate limit",
+    "resource_exhausted",
+)
+
+
+def _is_retryable_llm_exception(exc: BaseException) -> bool:
+    """Return True for transient Gemini capacity, rate-limit, or network failures."""
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    code = getattr(exc, "code", None)
+    if isinstance(code, int) and code in _RETRYABLE_STATUS_CODES:
+        return True
+    status_name = str(getattr(exc, "status", "") or "").upper()
+    if status_name in _RETRYABLE_STATUS_NAMES:
+        return True
+    lowered = str(exc).lower()
+    return any(marker in lowered for marker in _RETRYABLE_ERROR_MARKERS)
+
+
+def _format_user_friendly_llm_error(exc: BaseException | None, raw_msg: str) -> str:
+    """Translate raw provider exception strings into concise user-facing notices."""
+    if exc is not None and _is_retryable_llm_exception(exc):
+        return (
+            "Temporary AI model capacity delay (503 / high demand). "
+            "Automatic retries ran; please repeat your last sentence if needed."
+        )
+    lowered = raw_msg.lower()
+    if any(marker in lowered for marker in ("503", "high demand", "service unavailable")):
+        return (
+            "Temporary AI model capacity delay (503 / high demand). "
+            "Automatic retries ran; please repeat your last sentence if needed."
+        )
+    return raw_msg
+
+
+class ResilientGoogleLLMService(GoogleLLMService):
+    """Google Gemini LLM service with transient 503/429 retry and fallback model switching."""
+
+    def __init__(
+        self,
+        *,
+        fallback_models: tuple[str, ...] = (),
+        max_transient_retries: int = 2,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(**kwargs)
+        self._fallback_models = tuple(model.strip() for model in fallback_models if model.strip())
+        self._max_transient_retries = max(0, max_transient_retries)
+
+    def _build_attempt_schedule(self, primary_model: str) -> list[tuple[str, float]]:
+        """Order retry attempts across primary backoff and distinct healthy fallback models."""
+        schedule: list[tuple[str, float]] = [(primary_model, 0.0)]
+        if self._max_transient_retries <= 0:
+            return schedule
+        fallbacks = [m for m in self._fallback_models if m != primary_model]
+        if fallbacks and self._max_transient_retries == 1:
+            schedule.append((fallbacks[0], 0.25))
+            return schedule
+
+        primary_retries = self._max_transient_retries - (1 if fallbacks else 0)
+        for idx in range(primary_retries):
+            schedule.append((primary_model, 0.4 * (idx + 1)))
+        for fb in fallbacks:
+            schedule.append((fb, 0.2))
+        return schedule
+
+    async def _stream_response(self, context: LLMContext) -> AsyncIterator[Any]:
+        """Retry transient capacity/timeout failures before first output chunk or use fallback."""
+        llm_settings = cast(Any, self._settings)
+        original_model = str(getattr(llm_settings, "model", "") or "")
+        original_thinking = getattr(llm_settings, "thinking", NOT_GIVEN)
+        schedule = self._build_attempt_schedule(original_model)
+        total = len(schedule)
+
+        try:
+            for idx, (model_name, backoff_secs) in enumerate(schedule):
+                if backoff_secs > 0:
+                    await asyncio.sleep(backoff_secs)
+                llm_settings.model = model_name
+                if "gemini-2.5" not in model_name.lower() and original_thinking is not NOT_GIVEN:
+                    llm_settings.thinking = NOT_GIVEN
+                else:
+                    llm_settings.thinking = original_thinking
+
+                chunk_emitted = False
+                try:
+                    async for chunk in super()._stream_response(context):
+                        chunk_emitted = True
+                        yield chunk
+                    return
+                except Exception as exc:
+                    has_more = idx + 1 < total
+                    if chunk_emitted or not has_more or not _is_retryable_llm_exception(exc):
+                        raise
+                    next_model = schedule[idx + 1][0]
+                    _logger.warning(
+                        "Transient Gemini error on model=%s (%s/%s): %s; retrying with model=%s",
+                        model_name,
+                        idx + 1,
+                        total,
+                        exc.__class__.__name__,
+                        next_model,
+                    )
+        finally:
+            llm_settings.model = original_model
+            llm_settings.thinking = original_thinking
+
+    async def push_error(
+        self,
+        error_msg: str,
+        exception: Exception | None = None,
+        fatal: bool = False,
+        category: Any = None,
+        force_treat_as_permanent: bool = False,
+    ) -> None:
+        """Sanitize raw Google API errors before publishing ErrorFrame upstream."""
+        clean_msg = _format_user_friendly_llm_error(exception, error_msg)
+        await super().push_error(
+            error_msg=clean_msg,
+            exception=exception,
+            fatal=fatal,
+            category=category,
+            force_treat_as_permanent=force_treat_as_permanent,
+        )
 
 
 @dataclass
@@ -255,12 +396,15 @@ def build_voice_pipeline(
             google_settings_kwargs["thinking"] = GoogleThinkingConfig(
                 thinking_budget=settings.gemini_thinking_budget
             )
-        llm = GoogleLLMService(
+        fallback_tuple = (settings.gemini_fallback_model,) if settings.gemini_fallback_model else ()
+        llm = ResilientGoogleLLMService(
             api_key=gemini_key,
             settings=GoogleLLMSettings(**google_settings_kwargs),
             stream_idle_timeout_secs=settings.llm_stream_idle_timeout_secs,
             retry_on_timeout=True,
             retry_timeout_secs=min(8.0, settings.llm_stream_idle_timeout_secs / 2.0),
+            fallback_models=fallback_tuple,
+            max_transient_retries=settings.gemini_max_transient_retries,
         )
 
     register_fn = getattr(llm, "register_function", None)

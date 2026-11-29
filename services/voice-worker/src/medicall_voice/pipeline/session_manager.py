@@ -67,6 +67,7 @@ class CallSessionRunner:
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._disconnect_watchdog_task: asyncio.Task[None] | None = None
         self._disconnect_watchdog_timeout_secs: float = 5.0
+        self._last_recovery_speak_at: float = 0.0
 
         self._wire_handlers()
 
@@ -254,6 +255,18 @@ class CallSessionRunner:
                     self.call_id,
                     msg,
                 )
+                proc_name = str(getattr(processor, "name", "") or "").lower()
+                if "llm" in proc_name or "google" in proc_name:
+                    now_mono = asyncio.get_running_loop().time()
+                    if now_mono - self._last_recovery_speak_at >= 10.0:
+                        self._last_recovery_speak_at = now_mono
+                        with contextlib.suppress(Exception):
+                            await task.queue_frame(
+                                TTSSpeakFrame(
+                                    "I'm sorry, our assistant experienced a brief service delay. "
+                                    "Could you please repeat that?"
+                                )
+                            )
                 return
             self._logger.error("Pipeline fatal error call_id=%s error=%s", self.call_id, msg)
             if self._terminal_status is None:
@@ -470,6 +483,11 @@ class VoiceSessionManager:
                 with contextlib.suppress(Exception):
                     await created_connection.disconnect()  # type: ignore[no-untyped-call]
             raise callback_error
+
+        if isinstance(answer, dict):
+            pc_id = answer.get("pc_id")
+            if isinstance(pc_id, str) and pc_id in self._sessions:
+                answer = {**answer, "call_id": self._sessions[pc_id].call_id}
 
         return answer
 

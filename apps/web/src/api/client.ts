@@ -253,8 +253,9 @@ export const api = {
     sdp: string;
     type: RTCSdpType;
     pc_id: string;
+    call_id?: string;
   }> {
-    return fetchJson<{ sdp: string; type: RTCSdpType; pc_id: string }>(
+    return fetchJson<{ sdp: string; type: RTCSdpType; pc_id: string; call_id?: string }>(
       `${VOICE_BASE}/webrtc/offer`,
       'Voice worker WebRTC signaling',
       {

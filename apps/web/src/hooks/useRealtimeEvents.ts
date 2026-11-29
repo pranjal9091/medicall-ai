@@ -14,10 +14,21 @@ import type { RealtimeEventEnvelope } from '../types/api';
 
 export type WsConnectionStatus = 'connecting' | 'connected' | 'disconnected';
 
+export interface CallLiveSnapshot {
+  callId: string;
+  pcId?: string;
+  agentState?: string;
+  phoneStatus?: string;
+  maskedPhone?: string | null;
+  phoneConfirmed?: boolean;
+}
+
 interface RealtimeContextValue {
   status: WsConnectionStatus;
   lastEvent: RealtimeEventEnvelope | null;
   eventsFeed: RealtimeEventEnvelope[];
+  pcToCallId: Record<string, string>;
+  callStatesById: Record<string, CallLiveSnapshot>;
 }
 
 const RealtimeContext = createContext<RealtimeContextValue | null>(null);
@@ -27,6 +38,8 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<WsConnectionStatus>('disconnected');
   const [lastEvent, setLastEvent] = useState<RealtimeEventEnvelope | null>(null);
   const [eventsFeed, setEventsFeed] = useState<RealtimeEventEnvelope[]>([]);
+  const [pcToCallId, setPcToCallId] = useState<Record<string, string>>({});
+  const [callStatesById, setCallStatesById] = useState<Record<string, CallLiveSnapshot>>({});
   const wsRef = useRef<WebSocket | null>(null);
   const pingIntervalRef = useRef<number | null>(null);
   const reconnectTimeoutRef = useRef<number | null>(null);
@@ -38,13 +51,67 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
         return;
       }
       processedEventIds.current.add(event.event_id);
-      if (processedEventIds.current.size > 200) {
+      if (processedEventIds.current.size > 400) {
         const first = processedEventIds.current.values().next().value;
         if (first) processedEventIds.current.delete(first);
       }
 
       setLastEvent(event);
-      setEventsFeed((prev) => [event, ...prev].slice(0, 50));
+      setEventsFeed((prev) => [event, ...prev].slice(0, 200));
+
+      const cid = event.call_id;
+      if (cid) {
+        if (event.event_type === 'CALL_STARTED' && typeof event.data?.pc_id === 'string') {
+          const pcIdVal = event.data.pc_id;
+          setPcToCallId((prev) => (prev[pcIdVal] === cid ? prev : { ...prev, [pcIdVal]: cid }));
+          setCallStatesById((prev) => ({
+            ...prev,
+            [cid]: {
+              ...prev[cid],
+              callId: cid,
+              pcId: pcIdVal,
+              agentState: prev[cid]?.agentState ?? 'LISTENING',
+              phoneStatus: prev[cid]?.phoneStatus ?? 'NOT_PROVIDED',
+            },
+          }));
+        } else if (
+          event.event_type === 'AGENT_STATE_CHANGED' &&
+          typeof event.data?.current_state === 'string'
+        ) {
+          const nextAgent = event.data.current_state;
+          setCallStatesById((prev) => ({
+            ...prev,
+            [cid]: {
+              ...prev[cid],
+              callId: cid,
+              agentState: nextAgent,
+            },
+          }));
+        } else if (event.event_type === 'PHONE_VERIFICATION_UPDATED') {
+          const nextPhoneStatus =
+            typeof event.data?.verification_status === 'string'
+              ? event.data.verification_status
+              : undefined;
+          const nextMasked =
+            typeof event.data?.caller_phone_masked === 'string'
+              ? event.data.caller_phone_masked
+              : undefined;
+          const nextConfirmed =
+            typeof event.data?.phone_confirmed === 'boolean'
+              ? event.data.phone_confirmed
+              : undefined;
+          setCallStatesById((prev) => ({
+            ...prev,
+            [cid]: {
+              ...prev[cid],
+              callId: cid,
+              ...(nextPhoneStatus ? { phoneStatus: nextPhoneStatus } : {}),
+              ...(nextMasked !== undefined ? { maskedPhone: nextMasked } : {}),
+              ...(nextConfirmed !== undefined ? { phoneConfirmed: nextConfirmed } : {}),
+            },
+          }));
+        }
+      }
 
       switch (event.event_type) {
         case 'APPOINTMENT_BOOKED':
@@ -146,12 +213,20 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
 
   return createElement(
     RealtimeContext.Provider,
-    { value: { status, lastEvent, eventsFeed } },
+    { value: { status, lastEvent, eventsFeed, pcToCallId, callStatesById } },
     children,
   );
 }
 
 export function useRealtimeEvents(): RealtimeContextValue {
   const ctx = useContext(RealtimeContext);
-  return ctx ?? { status: 'disconnected', lastEvent: null, eventsFeed: [] };
+  return (
+    ctx ?? {
+      status: 'disconnected',
+      lastEvent: null,
+      eventsFeed: [],
+      pcToCallId: {},
+      callStatesById: {},
+    }
+  );
 }

@@ -420,6 +420,7 @@ async def test_webrtc_offer_negotiation_limits_and_clean_teardown(
             assert answer["sdp"]
             pc_id = answer["pc_id"]
             assert pc_id
+            assert answer["call_id"]
 
             # Unauthenticated /sessions is rejected with 401.
             unauth_resp = await client.get("/sessions")

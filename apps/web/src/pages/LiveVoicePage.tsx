@@ -45,7 +45,7 @@ function formatElevenLabsModelLabel(model: string | undefined, fallback: string)
 }
 
 export function LiveVoicePage() {
-  const { eventsFeed } = useRealtimeEvents();
+  const { eventsFeed, pcToCallId, callStatesById } = useRealtimeEvents();
   const [isCalling, setIsCalling] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
@@ -58,6 +58,7 @@ export function LiveVoicePage() {
   const [streamingAssistantText, setStreamingAssistantText] = useState<string>('');
   const [activeToolCall, setActiveToolCall] = useState<string | null>(null);
   const [pcId, setPcId] = useState<string | null>(null);
+  const [offerCallId, setOfferCallId] = useState<string | null>(null);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const dataChannelRef = useRef<RTCDataChannel | null>(null);
@@ -90,9 +91,34 @@ export function LiveVoicePage() {
   const llmModelLabel = formatGeminiModelLabel(workerHealth?.llm_model);
   const ttsModelLabel = formatElevenLabsModelLabel(workerHealth?.tts_model, 'ElevenLabs Flash v2.5');
 
-  // Correlate current peer connection with backend call_id + live verification/agent states via WS
+  const resolvedCallId = useMemo(() => {
+    if (offerCallId) return offerCallId;
+    if (pcId && pcToCallId[pcId]) return pcToCallId[pcId];
+    if (!pcId) return null;
+    for (let i = eventsFeed.length - 1; i >= 0; i -= 1) {
+      const ev = eventsFeed[i];
+      if (ev.event_type === 'CALL_STARTED' && ev.data?.pc_id === pcId && ev.call_id) {
+        return ev.call_id;
+      }
+    }
+    return null;
+  }, [offerCallId, pcId, pcToCallId, eventsFeed]);
+
+  // Poll backend call snapshot while calling as a resilient fallback if WS reconnects or drops frames.
+  const { data: activeCallDetail } = useQuery({
+    queryKey: ['live-call-detail', resolvedCallId],
+    queryFn: () =>
+      resolvedCallId && typeof api.getCallDetail === 'function'
+        ? api.getCallDetail(resolvedCallId)
+        : Promise.resolve(null),
+    enabled: Boolean(resolvedCallId) && isCalling,
+    refetchInterval: 3000,
+    retry: 0,
+  });
+
+  // Correlate current peer connection with backend call_id + live verification/agent states via WS + REST fallback
   const liveSessionState = useMemo(() => {
-    if (!pcId) {
+    if (!pcId && !resolvedCallId) {
       return {
         callId: null as string | null,
         agentState: 'IDLE',
@@ -100,21 +126,17 @@ export function LiveVoicePage() {
         maskedPhone: null as string | null,
       };
     }
-    let callId: string | null = null;
-    for (let i = eventsFeed.length - 1; i >= 0; i -= 1) {
-      const ev = eventsFeed[i];
-      if (ev.event_type === 'CALL_STARTED' && ev.data?.pc_id === pcId && ev.call_id) {
-        callId = ev.call_id;
-        break;
-      }
-    }
-    let agentState = 'LISTENING';
-    let phoneStatus = 'NOT_PROVIDED';
-    let maskedPhone: string | null = null;
-    if (callId) {
+    const cached = resolvedCallId ? callStatesById[resolvedCallId] : undefined;
+    let agentState = cached?.agentState || activeCallDetail?.agent_state || 'LISTENING';
+    let phoneStatus =
+      cached?.phoneStatus || activeCallDetail?.phone_verification_status || 'NOT_PROVIDED';
+    let maskedPhone: string | null =
+      cached?.maskedPhone ?? activeCallDetail?.caller_phone_masked ?? null;
+
+    if (resolvedCallId && !cached) {
       for (let i = eventsFeed.length - 1; i >= 0; i -= 1) {
         const ev = eventsFeed[i];
-        if (ev.call_id !== callId) continue;
+        if (ev.call_id !== resolvedCallId) continue;
         if (ev.event_type === 'AGENT_STATE_CHANGED' && typeof ev.data?.current_state === 'string') {
           agentState = ev.data.current_state;
         }
@@ -128,8 +150,8 @@ export function LiveVoicePage() {
         }
       }
     }
-    return { callId, agentState, phoneStatus, maskedPhone };
-  }, [eventsFeed, pcId]);
+    return { callId: resolvedCallId, agentState, phoneStatus, maskedPhone };
+  }, [pcId, resolvedCallId, callStatesById, activeCallDetail, eventsFeed]);
 
   const addTranscript = useCallback(
     (role: 'caller' | 'assistant', text: string, opts?: { toolCall?: string; interrupted?: boolean }) => {
@@ -239,6 +261,7 @@ export function LiveVoicePage() {
     setIsMuted(false);
     isMutedRef.current = false;
     errorFatalRef.current = false;
+    setOfferCallId(null);
     setConnectionState('disconnected');
   }, []);
 
@@ -520,7 +543,7 @@ export function LiveVoicePage() {
       // Exchange SDP offer/answer with voice worker through typed API client
       const sdpPayload = pc.localDescription?.sdp || '';
       const sdpType = pc.localDescription?.type || 'offer';
-      let answer: { sdp: string; type: RTCSdpType; pc_id: string };
+      let answer: { sdp: string; type: RTCSdpType; pc_id: string; call_id?: string };
       try {
         answer = await api.postWebRtcOffer({ sdp: sdpPayload, type: sdpType });
       } catch (offerErr) {
@@ -538,6 +561,7 @@ export function LiveVoicePage() {
 
       assignedPcId = answer.pc_id;
       setPcId(assignedPcId);
+      setOfferCallId(typeof answer.call_id === 'string' && answer.call_id ? answer.call_id : null);
       await flushIceCandidates(assignedPcId);
 
       await pc.setRemoteDescription(
